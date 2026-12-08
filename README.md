@@ -53,7 +53,8 @@ pixi run reproduce
    `metadata/sources.tsv` and every file against `metadata/checksums.sha256`, and makes it read-only;
 2. `pixi run pipeline` runs the Nextflow pipeline in reproduce mode with the settings in `config/params.yaml`:
    paired test, changed-gene sets, figures (`results/analysis/`);
-3. `pixi run report` renders the Quarto report, `reports/t2t-eqtl-report.html`;
+3. `pixi run report` renders the Quarto report, `reports/t2t-eqtl-report.html` (its last section repeats these
+   steps and shows the published values next to the reproduced ones);
 4. `pixi run check-results` compares the results with the published values (`metadata/expected-results.tsv`) and
    stops with an error if any differs.
 
@@ -80,7 +81,7 @@ The full analysis from raw reads, on a Slurm cluster: `docs/cluster.md`.
 
 | Path | Content |
 |------|---------|
-| `reports/t2t-eqtl-report.html` | the report: question, data, methods, results, calibration, software versions |
+| `reports/t2t-eqtl-report.html` | the report: question, data, methods, results, calibration, how to reproduce it (with this run's values checked against the published ones), software versions |
 | `results/analysis/paired-test/` | per gene and method: effects on both references, paired z and p (`effects-star.tsv`, `effects-salmon.tsv`), the calls under both methods (`robust.tsv`), bootstrap calibration (`calibration.tsv`), `summary.tsv` |
 | `results/analysis/gene-sets/changed-genes.tsv` | the changed genes, with their tier (core, main, extent) and region class |
 | `results/analysis/figures/` | fig01 eGenes per reference, fig02 effects at the same variant, fig03 changed genes by region class (PNG and PDF) |
