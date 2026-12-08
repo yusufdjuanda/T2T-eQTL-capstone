@@ -82,7 +82,8 @@ between the annotations, MHC genes and pseudo-autosomal genes are flagged as pos
 
 This report and its figures start from the processed inputs of the paired test (the release asset
 `mage-processed-v1`), which `pixi run reproduce` downloads and checks; the upstream cluster run is described in
-`docs/cluster.md`.
+`docs/cluster.md`. How to rerun everything, and a check of this run against the published values:
+[Reproducing this report](#sec-reproduce).
 
 ## Results
 
@@ -155,7 +156,134 @@ top.set_index("gene").round(2)
   this report shows where the references disagree, not which one is correct.
 - Autosomes only (chr1-22).
 
-## Software
+## Reproducing this report {#sec-reproduce}
+
+This section is for anyone who wants to rerun the project: what they need, the one command that rebuilds every
+result and this report, what that command does, and how to tell that they got the published values.
+
+### Two ways to reproduce
+
+The pipeline (`workflow/nextflow/main.nf`) has two modes. Most people want the first.
+
+| Mode | From | To | Needs |
+|------|------|----|-------|
+| `--mode reproduce` (what `pixi run reproduce` runs) | the processed MAGE inputs of the paired test, a 104 MB release asset | paired test, changed-gene sets, figures, this report | a laptop, under a minute |
+| `--mode full` | raw reads (SRA) and genotype panels | the release asset, then the same analysis | a Slurm cluster, ~3,000 CPU hours |
+
+### One command
+
+You need [Pixi](https://pixi.prefix.dev/latest/) (0.83 or later) and an internet connection, on Linux or macOS on
+Apple silicon (on Windows, use WSL2). Nothing else needs to be installed first: Pixi installs Python, R, Quarto and
+Nextflow itself.
+
+```bash
+git clone https://github.com/yusufdjuanda/T2T-eQTL-capstone.git
+cd T2T-eQTL-capstone
+pixi run reproduce
+```
+
+`pixi run reproduce` installs the exact software recorded in `pixi.lock`, then runs four tasks in order:
+
+| Step | Task | What it does | Writes |
+|------|------|--------------|--------|
+| 1 | `pixi run download` | downloads the processed MAGE bundle (GitHub release `data-v1`), checks the archive against `metadata/sources.tsv` and every file against `metadata/checksums.sha256`, and makes it read-only | `data/raw/mage-processed-v1/` |
+| 2 | `pixi run pipeline` | runs the Nextflow pipeline in reproduce mode with the settings in `config/params.yaml`: paired test, changed-gene sets, figures | `results/analysis/` |
+| 3 | `pixi run report` | renders this report | `reports/t2t-eqtl-report.html` |
+| 4 | `pixi run check-results` | compares the results with the published values (`metadata/expected-results.tsv`) and stops with an error if any differs | (prints one line per value) |
+
+Each task can also be run on its own; a task first runs the ones it depends on, and the pipeline reuses finished
+steps (`-resume`). `pixi task list` shows every task.
+
+### Did it work?
+
+```{python}
+#| label: check
+# The same check as `pixi run check-results` (scripts/check_results.py), on the results this report was rendered from.
+sys.path.insert(0, "scripts")
+from check_results import compare, observed  # noqa: E402
+
+expected = pd.read_csv("metadata/expected-results.tsv", sep="\t", dtype={"expected": str})
+checks = compare(expected, observed(RESULTS.parent))
+n_ok = sum(ok for *_, ok in checks)
+sources = pd.read_csv("metadata/sources.tsv", sep="\t")
+```
+
+The last step checks eight numbers, among them the exact list of changed genes (through the sha256 of its sorted
+lines, so the check does not depend on how a computer rounds numbers). @tbl-check is the same check, run on the
+results this report was rendered from: **`{python} n_ok` of `{python} len(checks)` values match the published
+values.**
+
+```{python}
+#| label: tbl-check
+#| tbl-cap: "Published values (`metadata/expected-results.tsv`) and the values of this run. The bootstrap ratios come from a seeded bootstrap and are allowed to differ by 0.05."
+def shown(v):
+    """Counts with thousands separators, ratios with 4 decimals, the sha256 shortened."""
+    try:
+        v = float(v)
+    except ValueError:
+        return v[:16] + "…"
+    return f"{int(v):,}" if v.is_integer() else f"{v:.4f}"
+
+pd.set_option("display.max_colwidth", None)
+check_table = pd.DataFrame(
+    [{"value": m, "published": shown(e), "this run": shown(o),
+      "tolerance": "exact" if float(t) == 0 else f"± {float(t):g}", "match": "yes" if ok else "NO"}
+     for (m, e, o, ok), t in zip(checks, expected.tolerance)])
+check_table["meaning"] = expected.description.values
+check_table.set_index("value")
+```
+
+If a value differs, `pixi run check-results` names it and exits with an error, and so does `pixi run reproduce`.
+
+### Settings
+
+Every analysis setting is in `config/params.yaml`, the file every pipeline task passes to Nextflow; the code holds
+no hidden values. The published results used:
+
+```{python}
+#| label: tbl-settings
+#| tbl-cap: "Settings of the reproduce mode (`config/params.yaml`)."
+keys = {"bundle": "processed bundle the pipeline reads",
+        "nboot": "bootstrap resamples of individuals (calibration)",
+        "nboot_genes": "random genes in the bootstrap",
+        "seed": "random seed of the bootstrap",
+        "effect_floor": "smallest effect change in the main changed set (SD per allele)"}
+pd.DataFrame([{"setting": k, "value": settings[k], "meaning": v} for k, v in keys.items()]).set_index("setting")
+```
+
+To try another setting, change it in `config/params.yaml` and run `pixi run report` (it reruns the pipeline first).
+`pixi run check-results` then lists the values that moved away from the published ones, as it should.
+
+### Hardware
+
+- **`pixi run reproduce`**: any recent laptop or the GitHub runner. Measured on Linux (2026-11-24): download check,
+  pipeline and report in 39 seconds, at most 1.6 GB of memory, one CPU per task. Disk: 2.1 GB for the software
+  environment, 104 MB for the bundle archive (110 MB unpacked) and about 6 MB of results. The first `pixi install`
+  takes a few minutes more.
+- **Full pipeline** (`--mode full`): a Slurm cluster. About 3,000 CPU hours (alignment and quantification of 779 runs
+  on two references), up to 16 CPUs and 48 GB per task (STAR), 64 GB for the genotype steps. Disk: ~60 GB of inputs,
+  ~35 GB per STAR reference and index, the reads (~2.5 TB) pass through the work folder one run at a time, and ~40 GB
+  of eQTL results.
+
+### Data and checksums
+
+No data is stored in the repository. Every input is listed in `metadata/sources.tsv`, with its URL or accession,
+version, local path, download script and checksum (`{python} len(sources)` entries). The processed bundle that
+`pixi run reproduce` starts from is release `data-v1` of the repository (CC BY 4.0); its archive is checked against
+the sha256 in `metadata/sources.tsv` and every file in it against `metadata/checksums.sha256` before the pipeline
+runs. The download makes the bundle read-only, so no step can change its own input.
+
+| Data | Source |
+|------|--------|
+| MAGE RNA-seq reads (779 runs, 731 individuals) | NCBI SRA BioProject PRJNA851328 |
+| Phased 1000 Genomes genotypes on T2T-CHM13v2.0 | <https://doi.org/10.5281/zenodo.7612953> |
+| Phased 1000 Genomes genotypes on GRCh38 (NYGC, 2022-04-22) | 1000 Genomes FTP |
+| T2T-CHM13v2.0 and GRCh38 genomes, RefSeq annotation RS_2025_08 | NCBI RefSeq |
+| Processed MAGE bundle (input of `pixi run reproduce`) | GitHub release `data-v1` |
+
+### Software
+
+This report was rendered with:
 
 ```{python}
 #| label: versions
@@ -167,8 +295,46 @@ print((r_version.stderr or r_version.stdout).strip().splitlines()[0])
 print(f"Nextflow {nf}")
 ```
 
-The exact version of every package is in `pixi.lock` (and, readable, in `docs/software-versions.txt`). The cluster
-run used STAR 2.7.11b, salmon 1.11.4 and tensorQTL 1.0.10.
+`pixi.lock` records the exact build of every package for Linux and macOS (Apple silicon), and `pixi run reproduce`
+installs from it unchanged (`pixi install --locked` does the same on its own); a readable list is in
+`docs/software-versions.txt`. The cluster run used STAR 2.7.11b, salmon 1.11.4 and tensorQTL 1.0.10, from the
+separate `bio` and `qtl` environments of the same lock file. Pixi is the only requirement; for systems without it
+there are two alternatives, built from the same lock file:
+
+- **Conda**: `conda env create -f envs/environment.yml`, then run the commands of the pixi tasks in `pixi.toml`.
+- **Containers**: `containers/Dockerfile` (Docker) and `containers/apptainer.def` (Apptainer); build and run
+  commands are at the top of each file.
+
+### Tests and continuous integration
+
+The tests need no data: `pixi run test` runs the unit tests of the scripts (pytest), the tests of the Nextflow
+processes, workflows and both pipeline modes (nf-test), and a stub run of the full cluster pipeline that checks every
+step from SRA download through alignment and eQTL mapping to the export.
+
+Two GitHub Actions run on every push and pull request. *Reproduce* starts from a fresh Linux machine and a fresh
+clone, installs the locked environment, runs `pixi run reproduce`, and then checks that no committed file changed;
+the results and this report are kept as a download for 7 days. *Tests* runs `pixi run test`.
+
+### The full analysis from raw reads
+
+Rebuilding the processed bundle from the raw reads takes a Slurm cluster. In short:
+
+```bash
+pixi install --locked -e bio -e qtl                  # cluster tools (Linux only)
+cp config/site.config.example config/site.config     # paths and queues of your cluster (not committed)
+pixi run fetch-t2t-panel <raw_dir>/external/1kgp-chm13v2.0-phased-shapeit5-v1.1      # ~30 GB
+pixi run fetch-grch38-panel <raw_dir>/external/1kgp-grch38-nygc-phased-20220422    # ~100 GB
+pixi run check-inputs <raw_dir>                      # every input against its checksum
+pixi run stub-full                                   # seconds: check the wiring, no data
+pixi run pipeline-full                               # the real run, ~3,000 CPU hours
+```
+
+The run ends with a new bundle in `results/release/`, the same files as release `data-v1`. Every step, the inputs,
+resources and how to publish a new bundle: `docs/cluster.md`.
+
+### Problems
+
+Open an issue on GitHub with the command you ran and its output (for the pipeline, also `.nextflow.log`).
 
 ## References
 
